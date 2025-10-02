@@ -1,0 +1,195 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8">
+<title>Terraform LogViewer</title>
+<style>
+body { font-family: Arial, sans-serif; margin: 20px; }
+table { border-collapse: collapse; width: 100%; margin-top: 10px; }
+th, td { border: 1px solid #ccc; padding: 8px; text-align: left; vertical-align: top; }
+th { background-color: #f4f4f4; }
+button { padding: 5px 10px; cursor: pointer; }
+button.read { background-color: #4CAF50; color: white; border: none; }
+
+/* Подсветка уровней логов */
+.log-ERROR { background-color: #f8d7da; color: #721c24; }
+.log-WARNING { background-color: #fff3cd; color: #856404; }
+.log-INFO { background-color: #d1ecf1; color: #0c5460; }
+.log-PLAN { background-color: #cce5ff; color: #004085; }
+.log-APPLY { background-color: #d4edda; color: #155724; }
+.log-DEBUG { background-color: #e2e3e5; color: #383d41; }
+.log-TRACE { background-color: #f5f5f5; color: #6c757d; }
+
+pre { margin:0; font-size: 12px; background:#f8f8f8; padding:5px; }
+</style>
+</head>
+<body>
+<h1>Terraform LogViewer</h1>
+
+<input type="file" id="fileInput">
+<button onclick="uploadFile()">Загрузить</button>
+
+<div style="margin-top:10px;">
+    <label>С: <input type="datetime-local" id="fromDate" step="1"></label>
+    <label>По: <input type="datetime-local" id="toDate" step="1"></label>
+    <label>Уровень:
+        <select id="levelFilter" onchange="filterLogs()">
+            <option value="ALL">ALL</option>
+            <option value="ERROR">ERROR</option>
+            <option value="WARNING">WARNING</option>
+            <option value="INFO">INFO</option>
+            <option value="PLAN">PLAN</option>
+            <option value="APPLY">APPLY</option>
+            <option value="DEBUG">DEBUG</option>
+            <option value="TRACE">TRACE</option>
+        </select>
+    </label>
+    <label><input type="checkbox" id="onlyHttp"> Только с HTTP телами</label>
+    <button onclick="filterLogs()">Применить фильтр</button>
+</div>
+
+<div style="margin-top:10px;">
+    <label>Поиск по сообщению: <input type="text" id="searchInput" oninput="filterLogs()"></label>
+</div>
+
+<!-- Кнопка для диаграммы Ганта -->
+<div style="margin-top:10px;">
+    <button onclick="drawTimeline()">Показать диаграмму Ганта</button>
+</div>
+
+<!-- Контейнер для Timeline -->
+<div id="timeline" style="height:500px; margin-top:20px;"></div>
+
+<h2>Логи</h2>
+<table id="logsTable">
+    <thead>
+        <tr>
+            <th>Timestamp</th>
+            <th>Level</th>
+            <th>Message</th>
+            <th>HTTP тела</th>
+            <th>Действия</th>
+        </tr>
+    </thead>
+    <tbody></tbody>
+</table>
+
+<!-- Google Charts -->
+<script type="text/javascript" src="https://www.gstatic.com/charts/loader.js"></script>
+
+<script>
+let allLogs = [];
+
+// Кодирование уникального ключа лога
+function encodeKey(timestamp, message) {
+    return btoa(timestamp + "||" + message);
+}
+
+// Загрузка файла
+async function uploadFile() {
+    const file = document.getElementById("fileInput").files[0];
+    if (!file) return alert("Выберите файл!");
+
+    const formData = new FormData();
+    formData.append("file", file);
+
+    const response = await fetch("/parse", { method: "POST", body: formData });
+    const data = await response.json();
+
+    allLogs = data.logs || [];
+    filterLogs();
+}
+
+// Фильтрация логов
+function filterLogs() {
+    const from = document.getElementById("fromDate").value;
+    const to = document.getElementById("toDate").value;
+    const query = document.getElementById("searchInput").value.toLowerCase().trim();
+    const onlyHttp = document.getElementById("onlyHttp").checked;
+    const level = document.getElementById("levelFilter").value;
+
+    const filtered = allLogs.filter(log => {
+        const logTime = new Date(log.timestamp);
+        const inRange = (!from || logTime >= new Date(from)) &&
+                        (!to || logTime <= new Date(to));
+        const matchesQuery = log.message.toLowerCase().includes(query);
+        const hasHttp = log.http_bodies && Object.keys(log.http_bodies).length > 0;
+        const matchesLevel = level === "ALL" || log.level.toUpperCase() === level;
+
+        return inRange && matchesQuery && (!onlyHttp || hasHttp) && matchesLevel;
+    });
+
+    displayLogs(filtered);
+}
+
+// Отображение логов
+function displayLogs(logs) {
+    const tbody = document.querySelector("#logsTable tbody");
+    tbody.innerHTML = "";
+
+    logs.forEach(log => {
+        const key = encodeKey(log.timestamp, log.message);
+        const tr = document.createElement("tr");
+        tr.className = `log-${log.level.toUpperCase()}`;
+
+        const httpBodies = log.http_bodies ? JSON.stringify(log.http_bodies, null, 2) : "";
+
+        tr.innerHTML = `
+            <td>${log.timestamp}</td>
+            <td>${log.level}</td>
+            <td>${log.message}</td>
+            <td><pre>${httpBodies}</pre></td>
+            <td><button class="read" onclick="markRead(this,'${key}')">Прочитано</button></td>
+        `;
+        tbody.appendChild(tr);
+    });
+}
+
+// Кнопка "Прочитано"
+async function markRead(button, logKey) {
+    const response = await fetch("/mark_read", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ log_key: logKey })
+    });
+    const result = await response.json();
+    if (result.status === "ok") {
+        button.closest("tr").remove();
+        allLogs = allLogs.filter(log => encodeKey(log.timestamp, log.message) !== logKey);
+    } else {
+        alert("Ошибка при пометке как прочитанное");
+    }
+}
+
+// Авто-фильтрация при изменении дат и чекбокса
+document.getElementById("fromDate").addEventListener("change", filterLogs);
+document.getElementById("toDate").addEventListener("change", filterLogs);
+document.getElementById("onlyHttp").addEventListener("change", filterLogs);
+
+// ==== Диаграмма Ганта ====
+google.charts.load('current', {'packages':['timeline']});
+
+function drawTimeline() {
+    const container = document.getElementById('timeline');
+    const chart = new google.visualization.Timeline(container);
+    const dataTable = new google.visualization.DataTable();
+
+    dataTable.addColumn({ type: 'string', id: 'Section' });
+    dataTable.addColumn({ type: 'string', id: 'Message' });
+    dataTable.addColumn({ type: 'datetime', id: 'Start' });
+    dataTable.addColumn({ type: 'datetime', id: 'End' });
+
+    const filteredLogs = allLogs; // Можно использовать текущий фильтр
+
+    filteredLogs.forEach(log => {
+        const start = new Date(log.timestamp);
+        const end = new Date(start.getTime() + 1000*30); // Длительность 30 секунд
+        const section = log.level.toUpperCase();
+        dataTable.addRow([section, log.message, start, end]);
+    });
+
+    chart.draw(dataTable);
+}
+</script>
+</body>
+</html>
